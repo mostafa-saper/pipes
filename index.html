@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="ar">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon.png">
+<meta name="theme-color" content="#0b6e99">
+<title>عداد المواسير</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="claude:search" content="عداد مواسير: صوّر أطراف المواسير بكاميرا الموبايل فيعلّم على كل ماسورة ويعدها، وتصحح العد باللمس وتجمع كذا صورة. Pipe counter from a photo.">
+<style>
+/* one column: capture, photo with marks, count, running total */
+:root{--bg:#eef1f3;--card:#fff;--fg:#14202a;--mute:#5b6b77;--line:#cfd8de;--acc:#0b6e99;--on:#fff}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f161b;--card:#18232b;--fg:#e8eef2;--mute:#9db0bd;--line:#2c3c47;--acc:#4db8e3;--on:#06202c;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0f161b;--card:#18232b;--fg:#e8eef2;--mute:#9db0bd;--line:#2c3c47;--acc:#4db8e3;--on:#06202c;color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font-family:Cairo,Tahoma,sans-serif;font-size:16px}
+main{direction:rtl;max-width:560px;margin:auto;padding-block:16px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:flex;flex-direction:column;gap:12px}
+h1{margin:0;font-size:1.5rem}p{margin:0;color:var(--mute)}
+button,.btn{font:inherit;font-weight:700;border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:10px;padding:12px;cursor:pointer;text-align:center}
+.pri{background:var(--acc);color:var(--on);border-color:var(--acc)}
+.row{display:flex;gap:8px}.row>*{flex:1;min-width:0}
+input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
+label.btn:focus-within{outline:3px solid var(--fg)}
+canvas{width:100%;display:block;border-radius:10px;touch-action:manipulation}
+.count{display:flex;align-items:baseline;gap:10px;justify-content:center}.count b{font-size:3.5rem;font-variant-numeric:tabular-nums;color:var(--acc)}
+select{font:inherit;padding:8px;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:8px}
+input[type=range]{width:100%;direction:ltr}
+ol{margin:0;padding-inline-start:24px}
+</style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;700&display=swap">
+<style>body{margin:0}*{box-sizing:border-box}</style>
+</head>
+<body>
+<main>
+<h1>عداد المواسير</h1>
+<p>صوّر من قدّام فتحات المواسير على طول، في نور كويس، وخلّي الرصة مالية الصورة.</p>
+<label class="btn pri">📷 صوّر المواسير<input type="file" id="cam" accept="image/*" capture="environment"></label>
+<div class="row"><label class="btn">صورة من المعرض<input type="file" id="gal" accept="image/*"></label><button id="demo">جرّب مثال</button></div>
+<canvas id="cv" aria-label="الصورة وعليها المواسير المعدودة"></canvas>
+<div class="count" aria-live="polite"><b id="n">0</b><span id="st">ماسورة</span></div>
+<p>لو فيه ماسورة ماتعدتش المسها. ولو علامة غلط المسها تتشال.</p>
+<label>حجم الماسورة في الصورة <select id="size"><option value="9,90">تلقائي</option><option value="6,22">صغيرة (رصة كبيرة)</option><option value="18,45">متوسطة</option><option value="40,120">كبيرة</option></select></label>
+<label>الحساسية: يمين = يعد أكتر<input type="range" id="sens" min="30" max="70" value="50"></label>
+<button class="pri" id="add">ضيف العدد للإجمالي</button>
+<div class="count"><span>الإجمالي</span><b id="tot">0</b></div>
+<ol id="log"></ol>
+<button id="clr">امسح الإجمالي</button>
+</main>
+<script>
+// g: Float32 grayscale, returns circle candidates {x,y,r,s}
+function findCircles(g,W,H,rmin,rmax){
+  const b=new Float32Array(W*H);
+  for(let y=1;y<H-1;y++)for(let x=1;x<W-1;x++){const i=y*W+x;
+    b[i]=(4*g[i]+2*(g[i-1]+g[i+1]+g[i-W]+g[i+W])+g[i-W-1]+g[i-W+1]+g[i+W-1]+g[i+W+1])/16;}
+  const ux=new Float32Array(W*H),uy=new Float32Array(W*H),mag=new Float32Array(W*H);
+  const hist=new Int32Array(1500);let n=0;
+  for(let y=2;y<H-2;y++)for(let x=2;x<W-2;x++){const i=y*W+x;
+    const gx=b[i-W+1]+2*b[i+1]+b[i+W+1]-b[i-W-1]-2*b[i-1]-b[i+W-1];
+    const gy=b[i+W-1]+2*b[i+W]+b[i+W+1]-b[i-W-1]-2*b[i-W]-b[i-W+1];
+    const m=Math.hypot(gx,gy);mag[i]=m;if(m>0){ux[i]=gx/m;uy[i]=gy/m;}
+    hist[Math.min(1499,m|0)]++;n++;}
+  let c=0,t=0;while(t<1499&&c<n*0.85){c+=hist[t];t++;}
+  t=Math.max(t,40);
+  const E=[];for(let i=0;i<W*H;i++)if(mag[i]>=t)E.push(i);
+  const acc=new Float32Array(W*H);
+  for(const i of E){const x=i%W,y=(i/W)|0;
+    for(const s of[-1,1])for(let r=rmin;r<=rmax;r++){
+      const px=Math.round(x+s*ux[i]*r),py=Math.round(y+s*uy[i]*r);
+      if(px<0||py<0||px>=W||py>=H)break;acc[py*W+px]+=1/r;}}
+  const sm=new Float32Array(W*H);
+  for(let y=2;y<H-2;y++)for(let x=2;x<W-2;x++){let s=0;
+    for(let j=-2;j<=2;j++)for(let k=-2;k<=2;k++)s+=acc[(y+j)*W+x+k];sm[y*W+x]=s;}
+  const d=Math.max(3,(rmin*0.6)|0),peaks=[];
+  for(let y=d;y<H-d;y++)for(let x=d;x<W-d;x++){const v=sm[y*W+x];if(v<3)continue;let top=true;
+    for(let j=-d;j<=d&&top;j++)for(let k=-d;k<=d;k++){const q=sm[(y+j)*W+x+k];
+      if(q>v||(q===v&&(j<0||(j===0&&k<0)))){top=false;break;}}
+    if(top)peaks.push({x,y,v});}
+  peaks.sort((a,b)=>b.v-a.v);peaks.length=Math.min(peaks.length,1000);
+  const N=64,cs=[],sn=[];for(let a=0;a<N;a++){cs[a]=Math.cos(a*2*Math.PI/N);sn[a]=Math.sin(a*2*Math.PI/N);}
+  const out=[];
+  for(const p of peaks){const cov=[];let best=0;
+    for(let r=rmin;r<=rmax;r++){let h=0;
+      for(let a=0;a<N;a++){for(let e=-1;e<=1;e++){
+        const x=Math.round(p.x+cs[a]*(r+e)),y=Math.round(p.y+sn[a]*(r+e));
+        if(x<0||y<0||x>=W||y>=H)continue;const i=y*W+x;
+        if(mag[i]>=t&&Math.abs(ux[i]*cs[a]+uy[i]*sn[a])>0.88){h++;break;}}}
+      cov[r]=h/N;if(cov[r]>best)best=cov[r];}
+    if(best<0.3)continue;
+    let r=rmax;while(cov[r]<best*0.8)r--;
+    while(r>rmin&&cov[r-1]>cov[r])r--;
+    out.push({x:p.x,y:p.y,r,s:cov[r]});}
+  return out;
+}
+// keep strong, similar-sized, non-overlapping circles
+function pickPipes(cands,minScore){
+  const good=cands.filter(c=>c.s>=minScore);if(!good.length)return[];
+  const strong=[...good].sort((a,b)=>b.s-a.s).slice(0,Math.max(3,good.length>>1));
+  const rs=strong.map(c=>c.r).sort((a,b)=>a-b),med=rs[rs.length>>1];
+  const list=good.filter(c=>c.r>med*0.7&&c.r<med*1.4)
+    .sort((a,b)=>(b.s-Math.abs(b.r-med)/med*0.5)-(a.s-Math.abs(a.r-med)/med*0.5));
+  const keep=[];
+  for(const c of list)if(keep.every(k=>Math.hypot(k.x-c.x,k.y-c.y)>(k.r+c.r)*0.7))keep.push(c);
+  return keep;
+}
+const $=id=>document.getElementById(id),cv=$('cv'),cx=cv.getContext('2d');
+let img=null,cands=[],marks=[],job=0,worker=null,busy=false,isDemo=false;
+const src=findCircles.toString()+';onmessage=e=>{const{g,W,H,a,b,id}=e.data;postMessage({id,c:findCircles(g,W,H,a,b)})}';
+function draw(){if(!img)return;cx.drawImage(img,0,0,cv.width,cv.height);
+  cx.textAlign='center';cx.textBaseline='middle';
+  marks.forEach((m,i)=>{cx.lineWidth=3;cx.strokeStyle='#00e05a';cx.beginPath();cx.arc(m.x,m.y,m.r,0,7);cx.stroke();
+    const f=Math.max(11,Math.min(22,m.r*0.7));cx.font='700 '+f+'px sans-serif';cx.lineWidth=3;cx.strokeStyle='#000';cx.strokeText(i+1,m.x,m.y);cx.fillStyle='#fff';cx.fillText(i+1,m.x,m.y);});
+  $('n').textContent=marks.length;}
+function apply(){const v=+$('sens').value;marks=pickPipes(cands,(100-v)/100);
+  marks.sort((a,b)=>Math.round(a.y/(a.r*1.5))-Math.round(b.y/(b.r*1.5))||a.x-b.x);draw();}
+function run(){if(!img)return;const W=cv.width,H=cv.height,id=++job;
+  cx.drawImage(img,0,0,W,H);const d=cx.getImageData(0,0,W,H).data,g=new Float32Array(W*H);
+  for(let i=0;i<g.length;i++)g[i]=0.299*d[i*4]+0.587*d[i*4+1]+0.114*d[i*4+2];
+  const[a,b]=$('size').value.split(',').map(Number);
+  busy=true;marks=[];cands=[];draw();$('st').textContent='بيعد… استنى ثواني';
+  const done=c=>{cands=c;busy=false;$('st').textContent=isDemo?'ماسورة (مثال)':'ماسورة';apply();};
+  if(worker)worker.terminate();
+  try{worker=new Worker(URL.createObjectURL(new Blob([src],{type:'text/javascript'})));
+    worker.onmessage=e=>{if(e.data.id===job)done(e.data.c)};worker.onerror=()=>done(findCircles(g,W,H,a,b));
+    worker.postMessage({g,W,H,a,b,id});}
+  catch(e){setTimeout(()=>done(findCircles(g,W,H,a,b)),50);}}
+function load(source,w,h){const k=Math.min(1,700/Math.max(w,h));cv.width=Math.round(w*k);cv.height=Math.round(h*k);img=source;run();}
+for(const id of['cam','gal'])$(id).onchange=e=>{const f=e.target.files[0];if(!f)return;const u=URL.createObjectURL(f),im=new Image();
+  im.onload=()=>{isDemo=false;load(im,im.naturalWidth,im.naturalHeight)};im.onerror=()=>{$('st').textContent='الصورة ما فتحتش، جرّب صورة تانية'};im.src=u;e.target.value='';};
+function demo(){const c=document.createElement('canvas');c.width=700;c.height=500;const x=c.getContext('2d');x.fillStyle='#4a4038';x.fillRect(0,0,700,500);
+  for(let j=0;j<4;j++)for(let i=0;i<7-j%2;i++){const px=80+i*90+(j%2)*45,py=130+j*78;
+    x.fillStyle='#c3ccd2';x.beginPath();x.arc(px,py,43,0,7);x.fill();x.fillStyle='#1b1f22';x.beginPath();x.arc(px,py,31,0,7);x.fill();}
+  isDemo=true;load(c,700,500);}
+$('demo').onclick=demo;$('size').onchange=run;$('sens').oninput=()=>{if(!busy)apply()};
+cv.onclick=e=>{if(busy||!img)return;const q=cv.getBoundingClientRect(),x=(e.clientX-q.left)*cv.width/q.width,y=(e.clientY-q.top)*cv.height/q.height;
+  const i=marks.findIndex(m=>Math.hypot(m.x-x,m.y-y)<m.r);
+  if(i>=0)marks.splice(i,1);else{const rs=marks.map(m=>m.r).sort((a,b)=>a-b);marks.push({x,y,r:rs[rs.length>>1]||25,s:1});}draw();};
+let log=[];try{const s=JSON.parse(localStorage.getItem('pipes'));if(Array.isArray(s))log=s}catch(e){}
+function totals(){$('tot').textContent=log.reduce((a,b)=>a+b,0);$('log').replaceChildren(...log.map(v=>{const l=document.createElement('li');l.textContent=v+' ماسورة';return l}));
+  try{localStorage.setItem('pipes',JSON.stringify(log))}catch(e){}}
+$('add').onclick=()=>{if(busy||isDemo||!marks.length){$('st').textContent=isDemo?'ده مثال، صوّر مواسيرك الأول':'مفيش عدد يتضاف';return}
+  log.push(marks.length);totals();marks=[];img=null;cx.clearRect(0,0,cv.width,cv.height);$('n').textContent=0;$('st').textContent='اتضاف. صوّر الرصة اللي بعدها';};
+let armed=false;$('clr').onclick=()=>{if(!armed){armed=true;$('clr').textContent='المس تاني للتأكيد';setTimeout(()=>{armed=false;$('clr').textContent='امسح الإجمالي'},3000);return}
+  log=[];armed=false;$('clr').textContent='امسح الإجمالي';totals();};
+totals();demo();
+</script>
+<script>if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});</script>
+</body>
+</html>
