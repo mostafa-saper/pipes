@@ -37,6 +37,7 @@ ol{margin:0;padding-inline-start:24px}
 <p>صوّر من قدّام فتحات المواسير على طول، في نور كويس، وخلّي الرصة مالية الصورة.</p>
 <label class="btn pri">📷 صوّر المواسير<input type="file" id="cam" accept="image/*" capture="environment"></label>
 <div class="row"><label class="btn">صورة من المعرض<input type="file" id="gal" accept="image/*"></label><button id="demo">جرّب مثال</button></div>
+<button id="sel">✂️ حدد الرصة بس (دقة أعلى)</button>
 <canvas id="cv" aria-label="الصورة وعليها المواسير المعدودة"></canvas>
 <div class="count" aria-live="polite"><b id="n">0</b><span id="st">ماسورة</span></div>
 <p>لو فيه ماسورة ماتعدتش المسها. ولو علامة غلط المسها تتشال.</p>
@@ -104,27 +105,41 @@ function pickPipes(cands,minScore){
   return keep;
 }
 const $=id=>document.getElementById(id),cv=$('cv'),cx=cv.getContext('2d');
-let img=null,cands=[],marks=[],job=0,worker=null,busy=false,isDemo=false;
-const src=findCircles.toString()+';onmessage=e=>{const{g,W,H,a,b,id}=e.data;postMessage({id,c:findCircles(g,W,H,a,b)})}';
-function draw(){if(!img)return;cx.drawImage(img,0,0,cv.width,cv.height);
+let img=null,cands=[],marks=[],job=0,worker=null,busy=false,isDemo=false,crop=null,full=null,picking=false,start=null,end=null;
+function detect(g,W,H,a,b,cut){if(!cut)return findCircles(g,W,H,a,b);
+  return[0.25,0.55].flatMap(p=>findCircles(g.map(v=>255*Math.pow(v/255,p)),W,H,a,b));}
+const src=findCircles.toString()+';'+detect.toString()+';onmessage=e=>{const{g,W,H,a,b,cut,id}=e.data;postMessage({id,c:detect(g,W,H,a,b,cut)})}';
+const paint=()=>cx.drawImage(img,crop.x,crop.y,crop.w,crop.h,0,0,cv.width,cv.height);
+function draw(){if(!img)return;paint();
   cx.textAlign='center';cx.textBaseline='middle';
   marks.forEach((m,i)=>{cx.lineWidth=3;cx.strokeStyle='#00e05a';cx.beginPath();cx.arc(m.x,m.y,m.r,0,7);cx.stroke();
     const f=Math.max(11,Math.min(22,m.r*0.7));cx.font='700 '+f+'px sans-serif';cx.lineWidth=3;cx.strokeStyle='#000';cx.strokeText(i+1,m.x,m.y);cx.fillStyle='#fff';cx.fillText(i+1,m.x,m.y);});
   $('n').textContent=marks.length;}
-function apply(){const v=+$('sens').value;marks=pickPipes(cands,(100-v)/100);
+function apply(){const v=+$('sens').value;marks=pickPipes(cands,((crop&&crop.cut?86:100)-v)/100);
   marks.sort((a,b)=>Math.round(a.y/(a.r*1.5))-Math.round(b.y/(b.r*1.5))||a.x-b.x);draw();}
 function run(){if(!img)return;const W=cv.width,H=cv.height,id=++job;
-  cx.drawImage(img,0,0,W,H);const d=cx.getImageData(0,0,W,H).data,g=new Float32Array(W*H);
+  paint();const d=cx.getImageData(0,0,W,H).data,g=new Float32Array(W*H);
   for(let i=0;i<g.length;i++)g[i]=0.299*d[i*4]+0.587*d[i*4+1]+0.114*d[i*4+2];
-  const[a,b]=$('size').value.split(',').map(Number);
+  let[a,b]=$('size').value.split(',').map(Number);
+  if(crop.cut){if($('size').value==='9,90'){a=18;b=100}}
   busy=true;marks=[];cands=[];draw();$('st').textContent='بيعد… استنى ثواني';
   const done=c=>{cands=c;busy=false;$('st').textContent=isDemo?'ماسورة (مثال)':'ماسورة';apply();};
   if(worker)worker.terminate();
   try{worker=new Worker(URL.createObjectURL(new Blob([src],{type:'text/javascript'})));
-    worker.onmessage=e=>{if(e.data.id===job)done(e.data.c)};worker.onerror=()=>done(findCircles(g,W,H,a,b));
-    worker.postMessage({g,W,H,a,b,id});}
-  catch(e){setTimeout(()=>done(findCircles(g,W,H,a,b)),50);}}
-function load(source,w,h){const k=Math.min(1,700/Math.max(w,h));cv.width=Math.round(w*k);cv.height=Math.round(h*k);img=source;run();}
+    worker.onmessage=e=>{if(e.data.id===job)done(e.data.c)};worker.onerror=()=>done(detect(g,W,H,a,b,crop.cut));
+    worker.postMessage({g,W,H,a,b,cut:crop.cut,id});}
+  catch(e){setTimeout(()=>done(detect(g,W,H,a,b,crop.cut)),50);}}
+function show(c){crop=c;const k=c.cut?700/Math.max(c.w,c.h):Math.min(1,700/Math.max(c.w,c.h));cv.width=Math.round(c.w*k);cv.height=Math.round(c.h*k);run();}
+function pick(on){picking=on;cv.style.touchAction=on?'none':'manipulation';$('sel').textContent=on?'اسحب بصباعك مربع حوالين الرصة':(crop&&crop.cut?'↩️ رجّع الصورة كاملة':'✂️ حدد الرصة بس (دقة أعلى)');}
+function load(source,w,h){img=source;full={x:0,y:0,w,h,cut:false};crop=full;pick(false);show(full);}
+const at=e=>{const q=cv.getBoundingClientRect();return{x:Math.max(0,Math.min(cv.width,(e.clientX-q.left)*cv.width/q.width)),y:Math.max(0,Math.min(cv.height,(e.clientY-q.top)*cv.height/q.height))}};
+$('sel').onclick=()=>{if(!img)return;if(picking){pick(false);return}if(crop.cut){crop=full;pick(false);show(full);return}job++;busy=false;marks=[];draw();$('st').textContent='حدد الرصة';pick(true);};
+cv.onpointerdown=e=>{if(!picking)return;start=end=at(e);cv.setPointerCapture(e.pointerId);};
+cv.onpointermove=e=>{if(!picking||!start)return;end=at(e);paint();cx.lineWidth=4;cx.strokeStyle='#ffd400';cx.strokeRect(start.x,start.y,end.x-start.x,end.y-start.y);};
+cv.onpointercancel=()=>{start=null};
+cv.onpointerup=e=>{if(!picking||!start)return;end=at(e);const w=Math.abs(end.x-start.x),h=Math.abs(end.y-start.y),s=start;start=null;
+  if(w<60||h<60){paint();return}const kx=crop.w/cv.width,ky=crop.h/cv.height;
+  const c={x:crop.x+Math.min(s.x,end.x)*kx,y:crop.y+Math.min(s.y,end.y)*ky,w:w*kx,h:h*ky,cut:true};crop=c;setTimeout(()=>pick(false));show(c);};
 for(const id of['cam','gal'])$(id).onchange=e=>{const f=e.target.files[0];if(!f)return;const u=URL.createObjectURL(f),im=new Image();
   im.onload=()=>{isDemo=false;load(im,im.naturalWidth,im.naturalHeight)};im.onerror=()=>{$('st').textContent='الصورة ما فتحتش، جرّب صورة تانية'};im.src=u;e.target.value='';};
 function demo(){const c=document.createElement('canvas');c.width=700;c.height=500;const x=c.getContext('2d');x.fillStyle='#4a4038';x.fillRect(0,0,700,500);
@@ -132,7 +147,7 @@ function demo(){const c=document.createElement('canvas');c.width=700;c.height=50
     x.fillStyle='#c3ccd2';x.beginPath();x.arc(px,py,43,0,7);x.fill();x.fillStyle='#1b1f22';x.beginPath();x.arc(px,py,31,0,7);x.fill();}
   isDemo=true;load(c,700,500);}
 $('demo').onclick=demo;$('size').onchange=run;$('sens').oninput=()=>{if(!busy)apply()};
-cv.onclick=e=>{if(busy||!img)return;const q=cv.getBoundingClientRect(),x=(e.clientX-q.left)*cv.width/q.width,y=(e.clientY-q.top)*cv.height/q.height;
+cv.onclick=e=>{if(busy||!img||picking)return;const q=cv.getBoundingClientRect(),x=(e.clientX-q.left)*cv.width/q.width,y=(e.clientY-q.top)*cv.height/q.height;
   const i=marks.findIndex(m=>Math.hypot(m.x-x,m.y-y)<m.r);
   if(i>=0)marks.splice(i,1);else{const rs=marks.map(m=>m.r).sort((a,b)=>a-b);marks.push({x,y,r:rs[rs.length>>1]||25,s:1});}draw();};
 let log=[];try{const s=JSON.parse(localStorage.getItem('pipes'));if(Array.isArray(s))log=s}catch(e){}
