@@ -41,7 +41,7 @@ ol{margin:0;padding-inline-start:24px}
 <canvas id="cv" aria-label="الصورة وعليها المواسير المعدودة"></canvas>
 <div class="count" aria-live="polite"><b id="n">0</b><span id="st">ماسورة</span></div>
 <p>لو فيه ماسورة ماتعدتش المسها. ولو علامة غلط المسها تتشال.</p>
-<label>حجم الماسورة في الصورة <select id="size"><option value="9,90">تلقائي</option><option value="6,22">صغيرة (رصة كبيرة)</option><option value="18,45">متوسطة</option><option value="40,120">كبيرة</option></select></label>
+<label>حجم الماسورة في الصورة <select id="size"><option value="9,90">تلقائي</option><option value="6,22">صغيرة (رصة فيها مئات)</option><option value="18,45">متوسطة</option><option value="40,120">كبيرة</option></select></label>
 <label>الحساسية: يمين = يعد أكتر<input type="range" id="sens" min="30" max="70" value="50"></label>
 <button class="pri" id="add">ضيف العدد للإجمالي</button>
 <div class="count"><span>الإجمالي</span><b id="tot">0</b></div>
@@ -50,7 +50,7 @@ ol{margin:0;padding-inline-start:24px}
 </main>
 <script>
 // g: Float32 grayscale, returns circle candidates {x,y,r,s}
-function findCircles(g,W,H,rmin,rmax){
+function findCircles(g,W,H,rmin,rmax,pct=0.85,floor=40,cap=1000){
   const b=new Float32Array(W*H);
   for(let y=1;y<H-1;y++)for(let x=1;x<W-1;x++){const i=y*W+x;
     b[i]=(4*g[i]+2*(g[i-1]+g[i+1]+g[i-W]+g[i+W])+g[i-W-1]+g[i-W+1]+g[i+W-1]+g[i+W+1])/16;}
@@ -61,8 +61,8 @@ function findCircles(g,W,H,rmin,rmax){
     const gy=b[i+W-1]+2*b[i+W]+b[i+W+1]-b[i-W-1]-2*b[i-W]-b[i-W+1];
     const m=Math.hypot(gx,gy);mag[i]=m;if(m>0){ux[i]=gx/m;uy[i]=gy/m;}
     hist[Math.min(1499,m|0)]++;n++;}
-  let c=0,t=0;while(t<1499&&c<n*0.85){c+=hist[t];t++;}
-  t=Math.max(t,40);
+  let c=0,t=0;while(t<1499&&c<n*pct){c+=hist[t];t++;}
+  t=Math.max(t,floor);
   const E=[];for(let i=0;i<W*H;i++)if(mag[i]>=t)E.push(i);
   const acc=new Float32Array(W*H);
   for(const i of E){const x=i%W,y=(i/W)|0;
@@ -77,7 +77,7 @@ function findCircles(g,W,H,rmin,rmax){
     for(let j=-d;j<=d&&top;j++)for(let k=-d;k<=d;k++){const q=sm[(y+j)*W+x+k];
       if(q>v||(q===v&&(j<0||(j===0&&k<0)))){top=false;break;}}
     if(top)peaks.push({x,y,v});}
-  peaks.sort((a,b)=>b.v-a.v);peaks.length=Math.min(peaks.length,1000);
+  peaks.sort((a,b)=>b.v-a.v);peaks.length=Math.min(peaks.length,cap);
   const N=64,cs=[],sn=[];for(let a=0;a<N;a++){cs[a]=Math.cos(a*2*Math.PI/N);sn[a]=Math.sin(a*2*Math.PI/N);}
   const out=[];
   for(const p of peaks){const cov=[];let best=0;
@@ -101,35 +101,63 @@ function pickPipes(cands,minScore){
   const list=good.filter(c=>c.r>med*0.7&&c.r<med*1.4)
     .sort((a,b)=>(b.s-Math.abs(b.r-med)/med*0.5)-(a.s-Math.abs(a.r-med)/med*0.5));
   const keep=[];
-  for(const c of list)if(keep.every(k=>Math.hypot(k.x-c.x,k.y-c.y)>(k.r+c.r)*0.7))keep.push(c);
+  for(const c of list)if(keep.every(k=>Math.hypot(k.x-c.x,k.y-c.y)>(k.r+c.r)*0.78))keep.push(c);
   return keep;
 }
+function denseFind(g,W,H){
+  const all=[0.4,0.7,1].flatMap(p=>findCircles(g.map(v=>255*Math.pow(v/255,p)),W,H,12,40,0.75,25,6000));
+  for(const c of all){let s=0,n=0;const h=c.r*0.4;
+    for(let y=Math.max(0,(c.y-h)|0);y<Math.min(H,c.y+h);y++)for(let x=Math.max(0,(c.x-h)|0);x<Math.min(W,c.x+h);x++){s+=g[y*W+x];n++;}
+    c.d=s/n;}
+  return all;
+}
+function pickDense(cands,minScore){
+  let k=pickPipes(cands,minScore);if(!k.length)return k;
+  const d=k.map(c=>c.d).sort((a,b)=>a-b)[k.length>>1];
+  if(d<80){const lim=Math.max(2.2*d,90);k=pickPipes(cands.filter(c=>c.d<lim),minScore);}
+  // keep only the big touching groups (the stack), drop scattered background circles
+  const near=k.map(c=>[]);
+  for(let i=0;i<k.length;i++)for(let j=i+1;j<k.length;j++)if(Math.hypot(k[i].x-k[j].x,k[i].y-k[j].y)<(k[i].r+k[j].r)*1.25){near[i].push(j);near[j].push(i);}
+  const seen=new Set(),groups=[];
+  for(let i=0;i<k.length;i++){if(seen.has(i))continue;const q=[i];seen.add(i);
+    for(let h=0;h<q.length;h++)for(const j of near[q[h]])if(!seen.has(j)){seen.add(j);q.push(j);}groups.push(q);}
+  const top=Math.max(...groups.map(q=>q.length));
+  return groups.filter(q=>q.length>=top*0.25).flatMap(q=>q.map(i=>k[i]));
+}
 const $=id=>document.getElementById(id),cv=$('cv'),cx=cv.getContext('2d');
-let img=null,cands=[],marks=[],job=0,worker=null,busy=false,isDemo=false,crop=null,full=null,picking=false,start=null,end=null;
-function detect(g,W,H,a,b,cut){if(!cut)return findCircles(g,W,H,a,b);
+let img=null,cands=[],marks=[],job=0,worker=null,busy=false,isDemo=false,crop=null,full=null,picking=false,start=null,end=null,dense=false;
+function work(g,W,H,dense,a,b,cut){
+  if(dense)return denseFind(g,W,H);
+  if(!cut)return findCircles(g,W,H,a,b);
   return[0.25,0.55].flatMap(p=>findCircles(g.map(v=>255*Math.pow(v/255,p)),W,H,a,b));}
-const src=findCircles.toString()+';'+detect.toString()+';onmessage=e=>{const{g,W,H,a,b,cut,id}=e.data;postMessage({id,c:detect(g,W,H,a,b,cut)})}';
+const src=[findCircles,denseFind,work].join(';')+';onmessage=e=>{const d=e.data;postMessage(work(d.g,d.W,d.H,d.dense,d.a,d.b,d.cut))}';
 const paint=()=>cx.drawImage(img,crop.x,crop.y,crop.w,crop.h,0,0,cv.width,cv.height);
 function draw(){if(!img)return;paint();
   cx.textAlign='center';cx.textBaseline='middle';
-  marks.forEach((m,i)=>{cx.lineWidth=3;cx.strokeStyle='#00e05a';cx.beginPath();cx.arc(m.x,m.y,m.r,0,7);cx.stroke();
-    const f=Math.max(11,Math.min(22,m.r*0.7));cx.font='700 '+f+'px sans-serif';cx.lineWidth=3;cx.strokeStyle='#000';cx.strokeText(i+1,m.x,m.y);cx.fillStyle='#fff';cx.fillText(i+1,m.x,m.y);});
+  marks.forEach((m,i)=>{cx.lineWidth=Math.max(2,cv.width/400);cx.strokeStyle='#00e05a';cx.beginPath();cx.arc(m.x,m.y,m.r,0,7);cx.stroke();
+    if(marks.length>60){return}const f=Math.max(11,Math.min(22,m.r*0.7));cx.font='700 '+f+'px sans-serif';cx.lineWidth=3;cx.strokeStyle='#000';cx.strokeText(i+1,m.x,m.y);cx.fillStyle='#fff';cx.fillText(i+1,m.x,m.y);});
   $('n').textContent=marks.length;}
-function apply(){const v=+$('sens').value;marks=pickPipes(cands,((crop&&crop.cut?86:100)-v)/100);
+function apply(){const v=+$('sens').value;
+  marks=dense?pickDense(cands,(88-v)/100):pickPipes(cands,((crop.cut?86:100)-v)/100);
   marks.sort((a,b)=>Math.round(a.y/(a.r*1.5))-Math.round(b.y/(b.r*1.5))||a.x-b.x);draw();}
-function run(){if(!img)return;const W=cv.width,H=cv.height,id=++job;
-  paint();const d=cx.getImageData(0,0,W,H).data,g=new Float32Array(W*H);
-  for(let i=0;i<g.length;i++)g[i]=0.299*d[i*4]+0.587*d[i*4+1]+0.114*d[i*4+2];
-  let[a,b]=$('size').value.split(',').map(Number);
-  if(crop.cut){if($('size').value==='9,90'){a=18;b=100}}
-  busy=true;marks=[];cands=[];draw();$('st').textContent='بيعد… استنى ثواني';
-  const done=c=>{cands=c;busy=false;$('st').textContent=isDemo?'ماسورة (مثال)':'ماسورة';apply();};
-  if(worker)worker.terminate();
+function size(max){const c=crop,k=c.cut?max/Math.max(c.w,c.h):Math.min(1,max/Math.max(c.w,c.h));cv.width=Math.round(c.w*k);cv.height=Math.round(c.h*k);}
+function gray(){paint();const W=cv.width,H=cv.height,d=cx.getImageData(0,0,W,H).data,g=new Float32Array(W*H);
+  for(let i=0;i<g.length;i++)g[i]=0.299*d[i*4]+0.587*d[i*4+1]+0.114*d[i*4+2];return{g,W,H};}
+function compute(msg,done){if(worker)worker.terminate();
+  const here=()=>setTimeout(()=>done(work(msg.g,msg.W,msg.H,msg.dense,msg.a,msg.b,msg.cut)),50);
   try{worker=new Worker(URL.createObjectURL(new Blob([src],{type:'text/javascript'})));
-    worker.onmessage=e=>{if(e.data.id===job)done(e.data.c)};worker.onerror=()=>done(detect(g,W,H,a,b,crop.cut));
-    worker.postMessage({g,W,H,a,b,cut:crop.cut,id});}
-  catch(e){setTimeout(()=>done(detect(g,W,H,a,b,crop.cut)),50);}}
-function show(c){crop=c;const k=c.cut?700/Math.max(c.w,c.h):Math.min(1,700/Math.max(c.w,c.h));cv.width=Math.round(c.w*k);cv.height=Math.round(c.h*k);run();}
+    worker.onmessage=e=>done(e.data);worker.onerror=here;worker.postMessage(msg);}catch(e){here();}}
+function run(){if(!img)return;const id=++job,choice=$('size').value;
+  busy=true;marks=[];cands=[];
+  const done=c=>{cands=c;busy=false;$('st').textContent=isDemo?'ماسورة (مثال)':'ماسورة';apply();};
+  const normal=()=>{dense=false;size(700);const m=gray();let[a,b]=choice.split(',').map(Number);
+    if(crop.cut&&choice==='9,90'){a=18;b=100}
+    draw();compute({...m,dense:false,a,b,cut:crop.cut},c=>{if(id===job)done(c)});};
+  const big=()=>{dense=true;size(1400);const m=gray();draw();
+    compute({...m,dense:true},c=>{if(id!==job)return;if(choice==='9,90'&&pickDense(c,0.38).length<60)normal();else done(c);});};
+  $('st').textContent='بيعد… الرصة الكبيرة بتاخد وقت شوية';
+  if(choice==='6,22'||(choice==='9,90'&&!isDemo))big();else normal();}
+function show(c){crop=c;run();}
 function pick(on){picking=on;cv.style.touchAction=on?'none':'manipulation';$('sel').textContent=on?'اسحب بصباعك مربع حوالين الرصة':(crop&&crop.cut?'↩️ رجّع الصورة كاملة':'✂️ حدد الرصة بس (دقة أعلى)');}
 function load(source,w,h){img=source;full={x:0,y:0,w,h,cut:false};crop=full;pick(false);show(full);}
 const at=e=>{const q=cv.getBoundingClientRect();return{x:Math.max(0,Math.min(cv.width,(e.clientX-q.left)*cv.width/q.width)),y:Math.max(0,Math.min(cv.height,(e.clientY-q.top)*cv.height/q.height))}};
